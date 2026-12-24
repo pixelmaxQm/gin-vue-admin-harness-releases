@@ -32,14 +32,17 @@
 
 ## 下载安装
 
-请前往 [**Releases 页面**](https://github.com/pixelmaxQm/gin-vue-admin-harness-releases/releases/latest) 下载对应平台安装包：
+- **自动识别系统一键下载页**：[https://pixelmaxqm.github.io/gin-vue-admin-harness-releases/](https://pixelmaxqm.github.io/gin-vue-admin-harness-releases/)（附加 `?auto=1` 可打开即自动触发对应系统下载）
+- **全部历史版本与校验文件**：[Releases 页面](https://github.com/pixelmaxQm/gin-vue-admin-harness-releases/releases/latest)
 
-| 平台 | 架构 | 安装包文件 | 说明 |
-| :--- | :--- | :--- | :--- |
-| **macOS** | Apple Silicon（M1 / M2 / M3 / M4） | `*-arm64.dmg` / `*-arm64-mac.zip` | 推荐 Apple 芯片 Mac |
-| **macOS** | Intel | `*-x64.dmg` / `*-mac.zip` | 适用于 Intel 芯片 Mac |
-| **Windows** | 64 位（x64） | `*.exe` | NSIS 图形安装程序 |
-| **Linux** | 64 位（x64） | `*.AppImage` | 赋予可执行权限后直接运行 |
+以下为**永久有效直链**（每次发版自动指向最新版本，无需替换链接）：
+
+| 平台 | 架构 | 永久最新直链 |
+| :--- | :--- | :--- |
+| **macOS** | Apple Silicon（M1 / M2 / M3 / M4） | [GVA-Harness-mac-arm64.dmg](https://github.com/pixelmaxQm/gin-vue-admin-harness-releases/releases/latest/download/GVA-Harness-mac-arm64.dmg) |
+| **macOS** | Intel | [GVA-Harness-mac-x64.dmg](https://github.com/pixelmaxQm/gin-vue-admin-harness-releases/releases/latest/download/GVA-Harness-mac-x64.dmg) |
+| **Windows** | 64 位（x64） | [GVA-Harness-win-x64.exe](https://github.com/pixelmaxQm/gin-vue-admin-harness-releases/releases/latest/download/GVA-Harness-win-x64.exe) |
+| **Linux** | 64 位（x64） | [GVA-Harness-linux-x64.AppImage](https://github.com/pixelmaxQm/gin-vue-admin-harness-releases/releases/latest/download/GVA-Harness-linux-x64.AppImage) |
 
 每个版本均附带 `SHA256SUMS.txt` 校验文件，可用于核对安装包完整性。
 
