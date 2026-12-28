@@ -179,11 +179,51 @@
         display: none;
       }
 
-      .grid-title {
+      .grid-header {
         margin: 20px 0 12px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .grid-title {
+        margin: 0;
         font-size: 13px;
         font-weight: 600;
         color: var(--muted);
+      }
+
+      .mirror-switch {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+      }
+
+      .mirror-btn {
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 500;
+        padding: 4px 10px;
+        border-radius: 999px;
+        cursor: pointer;
+        transition: background 0.15s, color 0.15s;
+      }
+
+      .mirror-btn:hover {
+        color: var(--text);
+      }
+
+      .mirror-btn.active {
+        background: var(--primary);
+        color: #fff;
       }
 
       .grid {
@@ -303,7 +343,13 @@
 
         <div id="autoHint" class="auto-hint">已自动为你触发下载，若浏览器未弹出下载框请点击上方按钮。</div>
 
-        <div class="grid-title">选择其他平台或芯片型号</div>
+        <div class="grid-header">
+          <div class="grid-title">选择其他平台或芯片型号</div>
+          <div class="mirror-switch" role="group" aria-label="下载线路切换">
+            <button type="button" class="mirror-btn active" data-source="r2">高速加速源</button>
+            <button type="button" class="mirror-btn" data-source="github">GitHub 官方源</button>
+          </div>
+        </div>
         <div class="grid" id="platformGrid"></div>
 
         <div class="note">
@@ -321,37 +367,86 @@
     </main>
 
     <script>
-      const BASE = 'https://github.com/pixelmaxQm/gin-vue-admin-harness-releases/releases/latest/download'
+      const SOURCES = {
+        r2: {
+          label: '高速加速源',
+          base: 'https://releases.gin-vue-a.site/latest'
+        },
+        github: {
+          label: 'GitHub 官方源',
+          base: 'https://github.com/pixelmaxQm/gin-vue-admin-harness-releases/releases/latest/download'
+        }
+      }
+
       const PLATFORMS = [
         {
           id: 'mac-arm64',
           label: 'macOS (Apple Silicon)',
           short: 'macOS Apple 芯片',
           desc: 'M1 / M2 / M3 / M4 · arm64.dmg',
-          url: `${BASE}/GVA-Harness-mac-arm64.dmg`
+          file: 'GVA-Harness-mac-arm64.dmg'
         },
         {
           id: 'mac-x64',
           label: 'macOS (Intel)',
           short: 'macOS Intel 芯片',
           desc: 'Intel 处理器 · x64.dmg',
-          url: `${BASE}/GVA-Harness-mac-x64.dmg`
+          file: 'GVA-Harness-mac-x64.dmg'
         },
         {
           id: 'win-x64',
           label: 'Windows (64位)',
           short: 'Windows 64位',
           desc: 'Windows 10 / 11 · .exe',
-          url: `${BASE}/GVA-Harness-win-x64.exe`
+          file: 'GVA-Harness-win-x64.exe'
         },
         {
           id: 'linux-x64',
           label: 'Linux (x64)',
           short: 'Linux AppImage',
           desc: '通用 64 位 · .AppImage',
-          url: `${BASE}/GVA-Harness-linux-x64.AppImage`
+          file: 'GVA-Harness-linux-x64.AppImage'
         }
       ]
+
+      let currentSourceKey = 'r2'
+      let detectedPlatform = PLATFORMS[0]
+
+      function getDownloadUrl(platform, sourceKey = currentSourceKey) {
+        const source = SOURCES[sourceKey] || SOURCES.r2
+        return `${source.base}/${platform.file}`
+      }
+
+      function renderDownloads() {
+        const source = SOURCES[currentSourceKey] || SOURCES.r2
+        const primaryUrl = getDownloadUrl(detectedPlatform)
+
+        document.getElementById('detectedTitle').textContent = `推荐版本：${detectedPlatform.label}`
+        document.getElementById('detectedMeta').textContent =
+          `${detectedPlatform.desc} · 当前线路：${source.label}`
+
+        const primaryBtn = document.getElementById('primaryDownloadBtn')
+        primaryBtn.href = primaryUrl
+        primaryBtn.textContent = `下载 ${detectedPlatform.short}`
+
+        const grid = document.getElementById('platformGrid')
+        grid.innerHTML = PLATFORMS.map((p) => {
+          const url = getDownloadUrl(p)
+          return `
+            <a class="dl-item ${p.id === detectedPlatform.id ? 'recommended' : ''}" href="${url}">
+              <div class="dl-head">
+                <span>${p.label}</span>
+                ${p.id === detectedPlatform.id ? '<span class="tag">推荐</span>' : ''}
+              </div>
+              <div class="dl-sub">${p.desc}</div>
+            </a>
+          `
+        }).join('')
+
+        document.querySelectorAll('.mirror-btn').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.source === currentSourceKey)
+        })
+      }
 
       function isAppleSiliconByWebGL() {
         try {
@@ -397,6 +492,17 @@
 
       async function loadLatestTag() {
         try {
+          const resp = await fetch('https://releases.gin-vue-a.site/latest/latest.json')
+          if (resp.ok) {
+            const data = await resp.json()
+            if (data && data.tag) {
+              document.getElementById('versionPill').textContent = `GVA Harness · 最新版本 ${data.tag}`
+              return
+            }
+          }
+        } catch {}
+
+        try {
           const resp = await fetch(
             'https://api.github.com/repos/pixelmaxQm/gin-vue-admin-harness-releases/releases/latest',
             { headers: { Accept: 'application/vnd.github+json' } }
@@ -410,36 +516,32 @@
       }
 
       async function boot() {
+        const params = new URLSearchParams(window.location.search)
+        const sourceParam = (params.get('source') || '').toLowerCase()
+        if (sourceParam === 'github' || sourceParam === 'r2') {
+          currentSourceKey = sourceParam
+        }
+
         const detectedId = await detectPlatformId()
-        const current = PLATFORMS.find((p) => p.id === detectedId) || PLATFORMS[0]
+        detectedPlatform = PLATFORMS.find((p) => p.id === detectedId) || PLATFORMS[0]
 
-        document.getElementById('detectedTitle').textContent = `推荐版本：${current.label}`
-        document.getElementById('detectedMeta').textContent = `${current.desc} · 永久指向最新正式版`
+        document.querySelectorAll('.mirror-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const next = btn.dataset.source
+            if (next && SOURCES[next] && next !== currentSourceKey) {
+              currentSourceKey = next
+              renderDownloads()
+            }
+          })
+        })
 
-        const primaryBtn = document.getElementById('primaryDownloadBtn')
-        primaryBtn.href = current.url
-        primaryBtn.textContent = `下载 ${current.short}`
-
-        const grid = document.getElementById('platformGrid')
-        grid.innerHTML = PLATFORMS.map(
-          (p) => `
-            <a class="dl-item ${p.id === current.id ? 'recommended' : ''}" href="${p.url}">
-              <div class="dl-head">
-                <span>${p.label}</span>
-                ${p.id === current.id ? '<span class="tag">推荐</span>' : ''}
-              </div>
-              <div class="dl-sub">${p.desc}</div>
-            </a>
-          `
-        ).join('')
-
+        renderDownloads()
         void loadLatestTag()
 
-        const params = new URLSearchParams(window.location.search)
         if (params.get('auto') === '1' || params.get('download') === '1') {
           document.getElementById('autoHint').style.display = 'block'
           setTimeout(() => {
-            window.location.href = current.url
+            window.location.href = getDownloadUrl(detectedPlatform)
           }, 300)
         }
       }
