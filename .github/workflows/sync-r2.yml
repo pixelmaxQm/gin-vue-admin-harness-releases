@@ -1,0 +1,171 @@
+name: Sync Release Assets to Cloudflare R2
+
+on:
+  release:
+    types:
+      - published
+      - edited
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要同步的 Release 标签（填 latest 或留空则自动同步最新正式版，例如 v0.1.0）'
+        required: false
+        default: 'latest'
+        type: string
+      promote_latest:
+        description: '同步完成后同时更新 R2 的 latest/ 目录（覆盖固定下载直链）'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-r2-${{ github.event.release.tag_name || inputs.tag || 'latest' }}
+  cancel-in-progress: false
+
+jobs:
+  sync-r2:
+    name: Mirror Release Assets to Cloudflare R2
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Release assets & sync to Cloudflare R2
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PROMOTE_LATEST: ${{ inputs.promote_latest }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          EVENT_DRAFT: ${{ github.event.release.draft }}
+          EVENT_PRERELEASE: ${{ github.event.release.prerelease }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          set -euo pipefail
+
+          if [ -z "${R2_ACCOUNT_ID:-}" ] || [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${AWS_SECRET_ACCESS_KEY:-}" ] || [ -z "${R2_BUCKET:-}" ]; then
+            echo "::error::缺少 R2 Secrets！请在仓库 Settings -> Secrets and variables -> Actions 中配置 R2_ACCOUNT_ID、R2_ACCESS_KEY_ID、R2_SECRET_ACCESS_KEY、R2_BUCKET。"
+            exit 1
+          fi
+
+          PROMOTE_LATEST="false"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG_TRIMMED="$(echo "${INPUT_TAG:-}" | tr -d '[:space:]')"
+            if [ -z "${TAG_TRIMMED}" ] || [ "${TAG_TRIMMED}" = "latest" ]; then
+              RELEASE_TAG="$(gh release view --repo "${TARGET_REPO}" --json tagName --jq '.tagName')"
+            else
+              RELEASE_TAG="${TAG_TRIMMED}"
+            fi
+            if [ "${INPUT_PROMOTE_LATEST}" = "true" ]; then
+              PROMOTE_LATEST="true"
+            fi
+          else
+            if [ "${EVENT_DRAFT}" = "true" ]; then
+              echo "Release ${EVENT_TAG} is still a draft, skipping R2 sync."
+              exit 0
+            fi
+            RELEASE_TAG="${EVENT_TAG}"
+            LATEST_TAG="$(gh release view --repo "${TARGET_REPO}" --json tagName --jq '.tagName' 2>/dev/null || true)"
+            if [ "${EVENT_PRERELEASE}" != "true" ] && [ "${RELEASE_TAG}" = "${LATEST_TAG}" ]; then
+              PROMOTE_LATEST="true"
+            fi
+          fi
+
+          if [ -z "${RELEASE_TAG:-}" ]; then
+            echo "::error::未能在 ${TARGET_REPO} 中解析到有效的 Release 标签。"
+            exit 1
+          fi
+
+          echo "Syncing ${TARGET_REPO}@${RELEASE_TAG} (promote_latest=${PROMOTE_LATEST})"
+
+          rm -rf release-assets
+          mkdir -p release-assets
+          gh release download "${RELEASE_TAG}" \
+            --repo "${TARGET_REPO}" \
+            --dir release-assets \
+            --clobber
+
+          # 生成版本元信息 latest.json，供下载页直接读取最新版本号
+          RELEASE_TAG="${RELEASE_TAG}" node -e '
+            const fs = require("fs");
+            const tag = process.env.RELEASE_TAG || "";
+            const data = {
+              tag,
+              version: tag.replace(/^v/i, ""),
+              publishedAt: new Date().toISOString()
+            };
+            fs.writeFileSync("release-assets/latest.json", JSON.stringify(data, null, 2) + "\n");
+          '
+
+          ls -lh release-assets/
+
+          # 兼容误填完整 endpoint 或 s3:// 前缀的情况
+          R2_ACCOUNT_ID="$(echo "${R2_ACCOUNT_ID}" | tr -d '[:space:]' | sed -E 's#^https?://##; s#\.r2\.cloudflarestorage\.com.*$##')"
+          R2_BUCKET="$(echo "${R2_BUCKET}" | tr -d '[:space:]' | sed -E 's#^s3://##; s#/+$##')"
+          R2_ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+
+          # 1) 上传安装包与 blockmap 到 releases/<tag>/（长缓存）
+          aws s3 sync release-assets "s3://${R2_BUCKET}/releases/${RELEASE_TAG}" \
+            --endpoint-url "${R2_ENDPOINT}" \
+            --exclude "latest-mac-*.yml" \
+            --exclude "SHA256SUMS-*.txt" \
+            --exclude "*.yml" \
+            --exclude "*.txt" \
+            --exclude "*.json" \
+            --cache-control "public, max-age=31536000, immutable"
+
+          # 2) 上传元数据到 releases/<tag>/（短缓存）
+          aws s3 sync release-assets "s3://${R2_BUCKET}/releases/${RELEASE_TAG}" \
+            --endpoint-url "${R2_ENDPOINT}" \
+            --exclude "*" \
+            --include "latest.yml" \
+            --include "latest-mac.yml" \
+            --include "latest-linux.yml" \
+            --include "SHA256SUMS.txt" \
+            --include "latest.json" \
+            --cache-control "public, max-age=60, must-revalidate"
+
+          echo "Synced all assets to R2: s3://${R2_BUCKET}/releases/${RELEASE_TAG}/"
+
+          # 3) 按需在 R2 服务端将固定别名与元数据复制到 latest/
+          if [ "${PROMOTE_LATEST}" = "true" ]; then
+            promote_file() {
+              local name="$1"
+              local content_type="$2"
+              local cache_ctrl="$3"
+              if aws s3api head-object \
+                --bucket "${R2_BUCKET}" \
+                --key "releases/${RELEASE_TAG}/${name}" \
+                --endpoint-url "${R2_ENDPOINT}" >/dev/null 2>&1; then
+                aws s3 cp \
+                  "s3://${R2_BUCKET}/releases/${RELEASE_TAG}/${name}" \
+                  "s3://${R2_BUCKET}/latest/${name}" \
+                  --endpoint-url "${R2_ENDPOINT}" \
+                  --metadata-directive REPLACE \
+                  --content-type "${content_type}" \
+                  --cache-control "${cache_ctrl}"
+                echo "Promoted to R2 latest/: ${name}"
+              fi
+            }
+
+            promote_file "GVA-Harness-mac-arm64.dmg" "application/octet-stream" "public, max-age=300, must-revalidate"
+            promote_file "GVA-Harness-mac-x64.dmg" "application/octet-stream" "public, max-age=300, must-revalidate"
+            promote_file "GVA-Harness-win-x64.exe" "application/octet-stream" "public, max-age=300, must-revalidate"
+            promote_file "GVA-Harness-linux-x64.AppImage" "application/octet-stream" "public, max-age=300, must-revalidate"
+            promote_file "latest.yml" "text/yaml; charset=utf-8" "public, max-age=60, must-revalidate"
+            promote_file "latest-mac.yml" "text/yaml; charset=utf-8" "public, max-age=60, must-revalidate"
+            promote_file "latest-linux.yml" "text/yaml; charset=utf-8" "public, max-age=60, must-revalidate"
+            promote_file "SHA256SUMS.txt" "text/plain; charset=utf-8" "public, max-age=60, must-revalidate"
+            promote_file "latest.json" "application/json; charset=utf-8" "public, max-age=60, must-revalidate"
+            echo "Promoted ${RELEASE_TAG} to R2 s3://${R2_BUCKET}/latest/"
+          else
+            echo "Skipped updating R2 latest/ (promote_latest=${PROMOTE_LATEST})."
+          fi
